@@ -1,0 +1,13 @@
+[workspace]
+
+members = [
+	"lib",
+	"daemon",
+	"cli",
+]
+
+resolver = "2"
+
+[profile.release]
+lto = true
+codegen-units = 1

@@ -1,0 +1,29 @@
+[package]
+name = "daemon"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+uhd_lib = { path = "../lib" }
+axum = { version = "0.7", features = ["tokio", "http1", "ws"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+thiserror = "1.0.63"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+chrono = "0.4"
+memmap2 = "0.9.5"
+
+
+# for docs
+aide = { version = "0.13.4", features = ["axum", "axum-extra", "axum-ws", "macros", "redoc", "scalar"] }
+axum-extra = "0.9.0"
+axum-macros = "0.4.0"
+axum-jsonschema = { version = "0.8.0", features = ["aide"] }
+schemars = { version = "0.8.10" }
+
+
+# CLI handling
+clap = { version = "4.5.20", features = ["derive"] }
+config = "0.14.0"
