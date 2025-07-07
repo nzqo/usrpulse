@@ -62,10 +62,10 @@ pub fn spawn_worker(
                 Ok(device) => device,
                 Err(err) => {
                     tracing::error!(
-                        "Failed to initialize USRP: {}. Awaiting requests again ...",
+                        "Failed to initialize USRP: {}! Can't operate without a functional device; Exiting."
                         err
                     );
-                    continue;
+                    std::process::exit(-1);
                 }
             };
 
@@ -241,7 +241,7 @@ fn transmit(
     let mmap = unsafe { Mmap::map(&infile)? };
 
     let total_size = mmap.len();
-    let num_chunks = total_size / config.chunk_size;
+    let num_chunks = (total_size + config.chunk_size - 1) / config.chunk_size; // round up
     let mut progress = Transmitting::new(num_chunks * config.num_reps);
 
     // make sure that updates are not sent too frequently to avoid
@@ -251,17 +251,30 @@ fn transmit(
 
     // Iterate over the mmap in chunks of CHUNK_SIZE
     // and for all repetitions desired.
-    for _ in 0..config.num_reps {
+    for rep in 0..config.num_reps {
+
+        // If we pause, this is a new burst.
+        if config.pause_ms > 0 && rep > 0 {
+            tx_metadata.start_of_burst = true;
+            tx_metadata.end_of_burst = false;
+        }
+
         for (i, chunk) in mmap.chunks(config.chunk_size).enumerate() {
             if stop_signal.load(Ordering::Relaxed) {
                 break;
             }
 
-            // Check if this is the last chunk
-            if (i + 1) * config.chunk_size >= total_size {
-                // This is the last chunk
-                tx_metadata.end_of_burst = true;
-            }
+            // Check whether this is the last chunk and rep
+            let is_last_chunk = i + 1 == num_chunks;
+            let is_last_rep   = rep + 1 == config.num_reps;
+
+            // If there is a break, we send multiple chunks and need to set end of burst
+            // If not, this is continuous and should only be set at the end.
+            tx_metadata.end_of_burst = if config.pause_ms == 0 {
+                is_last_rep && is_last_chunk
+            } else {
+                is_last_chunk
+            };
 
             if let Err(e) = usrp.send_from_buffer(chunk, tx_metadata.clone()) {
                 let progress = progress.error(format!("Encountered error during send: {}", e));

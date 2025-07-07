@@ -20,7 +20,7 @@ pub enum UsrpAddress {
     Address(Ipv4Addr),    // network address
     Resource(String),     // RIO PCIE unique ID
     Name(String),         // User-defined value
-    Type(String),         // by type (n300, b200, ...)
+    DType(String),         // by type (n300, b200, ...)
     VidPid(usize, usize), // A pair of VID and PID
 }
 
@@ -175,15 +175,15 @@ impl std::convert::From<UsrpAddress> for String {
 impl From<String> for UsrpAddress {
     fn from(value: String) -> Self {
         // Check for the empty string which corresponds to UsrpAddress::Auto
-        if value.is_empty() {
+        if value.is_empty() || (value.to_lowercase() == "auto") {
             return UsrpAddress::Auto;
         }
 
         // Split the input string into key-value pairs
         let parts: Vec<&str> = value.split('=').collect();
         if parts.len() != 2 {
-            panic!("Invalid input format: {}", value); // Critical error
-        }
+            panic!("Invalid USRP address input format: {}. Expected 'key=value', 'auto' or ''.", value); // Critical error
+         }
 
         let key = parts[0].trim();
         let value = parts[1].trim();
