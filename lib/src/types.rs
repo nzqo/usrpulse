@@ -20,7 +20,7 @@ pub enum UsrpAddress {
     Address(Ipv4Addr),    // network address
     Resource(String),     // RIO PCIE unique ID
     Name(String),         // User-defined value
-    DType(String),         // by type (n300, b200, ...)
+    Type(String),         // by type (n300, b200, ...)
     VidPid(usize, usize), // A pair of VID and PID
 }
 

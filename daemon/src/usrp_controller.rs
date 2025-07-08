@@ -62,7 +62,7 @@ pub fn spawn_worker(
                 Ok(device) => device,
                 Err(err) => {
                     tracing::error!(
-                        "Failed to initialize USRP: {}! Can't operate without a functional device; Exiting."
+                        "Failed to initialize USRP: {}! Can't operate without a functional device; Exiting.",
                         err
                     );
                     std::process::exit(-1);
