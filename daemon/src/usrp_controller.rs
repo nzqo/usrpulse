@@ -13,8 +13,11 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 use tokio::sync::{broadcast, mpsc};
 use uhd_lib::usrp::AnyUsrp;
+use uhd_lib::util::system_time_to_human_readable;
 
-use crate::commands::{Command, SyncConfig, SyncReportConfig, TransmissionConfig, TuningConfig};
+use crate::commands::{
+    Command, SyncConfig, SyncReportConfig, SyncSource, TransmissionConfig, TuningConfig,
+};
 use crate::updates::{SyncReport, Synchronizing, Transmitting, Tuning, Update};
 
 use uhd_lib::errors::UsrpError;
@@ -252,7 +255,6 @@ fn transmit(
     // Iterate over the mmap in chunks of CHUNK_SIZE
     // and for all repetitions desired.
     for rep in 0..config.num_reps {
-
         // If we pause, this is a new burst.
         if config.pause_ms > 0 && rep > 0 {
             tx_metadata.start_of_burst = true;
@@ -266,7 +268,7 @@ fn transmit(
 
             // Check whether this is the last chunk and rep
             let is_last_chunk = i + 1 == num_chunks;
-            let is_last_rep   = rep + 1 == config.num_reps;
+            let is_last_rep = rep + 1 == config.num_reps;
 
             // If there is a break, we send multiple chunks and need to set end of burst
             // If not, this is continuous and should only be set at the end.
@@ -346,7 +348,47 @@ fn synchronize(
     let progress = Synchronizing::new();
     send_status_update(&reporting_queue, &Update::Synchronizing(progress.clone()));
 
-    usrp.synchronize(config.out_of_date)?;
+    match config.sync_source {
+        SyncSource::Pps => {
+            match usrp.synchronize_pps(config.out_of_date) {
+                Err(UsrpError::ForeignFunction(inner)) => {
+                    // Handle ForeignFunction error. This occurs very likely due to missing external
+                    // PPS/10MHz source. User probably misspecified the SyncSource.
+                    tracing::error!(
+                        "Failed to synchronize PPS: {}. Likely no external PPS/10MHz source present. \
+                        Check connections or use a different SyncSource.",
+                        inner
+                    );
+                }
+                Err(e) => return Err(e), // Reraise any other errors
+                Ok(()) => {}
+            }
+        }
+
+        SyncSource::Local => {
+            // Don't change this — propagates error as before
+            usrp.synchronize_localhost(config.out_of_date)?;
+        }
+    }
+
+    // After syncing, take an RTT-compensated measurement (midpoint method)
+    let (usrp_now, rtt, mid) = usrp.get_usrp_rtt_stats()?;
+    let offset_us = match usrp_now.duration_since(mid) {
+        Ok(d) => d.as_micros() as i128,
+        Err(e) => -(e.duration().as_micros() as i128),
+    };
+
+    tracing::info!(
+        "Post-sync time check:
+        Host time..: {}
+        USRP time..: {}
+        RTT........: {:.3} ms
+        Offset.....: {:+.3} us",
+        system_time_to_human_readable(mid),
+        system_time_to_human_readable(usrp_now),
+        rtt.as_millis(),
+        offset_us
+    );
 
     let progress = progress.finish();
     send_status_update(&reporting_queue, &Update::Synchronizing(progress));
@@ -441,6 +483,19 @@ fn get_usrp(mockmode: bool, addr: &UsrpAddress) -> Result<Usrp<Uninitialized>, U
     } else {
         Usrp::new(addr)?
     };
+
+    // Print host and USRP time at startup
+    let host_now = SystemTime::now();
+    if let Ok(ts) = usrp.get_time_now() {
+        let usrp_now = ts.to_system_time();
+        let diff_us = (time_difference_ns(usrp_now, host_now) / 1e3).round() as i64;
+        tracing::info!(
+            "Startup time check:\n\tHost: {}\n\tUSRP: {}\n\tΔ(host-usrp) = {} us",
+            uhd_lib::util::system_time_to_human_readable(host_now),
+            uhd_lib::util::system_time_to_human_readable(usrp_now),
+            diff_us
+        );
+    }
 
     Ok(usrp)
 }

@@ -52,6 +52,15 @@ pub(crate) mod ffi {
         unsafe fn set_time_pps(usrp: *mut UsrpHandle, seconds: i64) -> Result<()>;
 
         /**
+         * Set the USRP time to the provided time: seconds + frac_seconds
+         */
+        unsafe fn set_time_now(
+            usrp: *mut UsrpHandle,
+            seconds: i64,
+            frac_seconds: f64,
+        );
+
+        /**
          * Get current internal time of the USRP
          */
         unsafe fn get_time_now(usrp: *const UsrpHandle) -> Result<TimeSpec>;

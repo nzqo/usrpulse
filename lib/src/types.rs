@@ -182,8 +182,11 @@ impl From<String> for UsrpAddress {
         // Split the input string into key-value pairs
         let parts: Vec<&str> = value.split('=').collect();
         if parts.len() != 2 {
-            panic!("Invalid USRP address input format: {}. Expected 'key=value', 'auto' or ''.", value); // Critical error
-         }
+            panic!(
+                "Invalid USRP address input format: {}. Expected 'key=value', 'auto' or ''.",
+                value
+            ); // Critical error
+        }
 
         let key = parts[0].trim();
         let value = parts[1].trim();

@@ -68,6 +68,14 @@ void set_sync_external(UsrpHandle* usrp);
 void set_time_pps(UsrpHandle* usrp, int64_t seconds);
 
 /*
+ * Set the device time to the provided time: seconds + frac_seconds
+ *
+ * Models:
+ * https://files.ettus.com/manual/classuhd_1_1usrp_1_1multi__usrp.html#a6a8245b17e07a7a8ac08c991694a9fad
+ */
+void set_time_now(UsrpHandle* usrp, int64_t seconds, double frac_seconds);
+
+/*
  * Get current time of the device
  */
 auto get_time_now(UsrpHandle const* usrp) -> TimeSpec;

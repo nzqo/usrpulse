@@ -33,6 +33,15 @@ pub struct TuningConfig {
 pub struct SyncConfig {
     pub address: Option<UsrpAddress>,
     pub out_of_date: Option<Duration>,
+    #[serde(default = "default_sync_source")]
+    pub sync_source: SyncSource,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum SyncSource {
+    Pps,
+    Local,
 }
 
 /**
@@ -68,6 +77,10 @@ impl Default for SyncReportConfig {
             n_repeats: default_n_repeats(),
         }
     }
+}
+
+fn default_sync_source() -> SyncSource {
+    SyncSource::Pps
 }
 
 fn default_n_repeats() -> usize {

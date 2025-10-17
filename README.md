@@ -37,3 +37,18 @@ cargo run --package cli -- --help
 ## Contributing
 
 Contributions are welcome! Please fork the repo, create a new branch, and submit a pull request.
+
+## Time synchronisation
+Synchronisation via PPS:
+```bash
+curl -X POST http://192.168.1.3:8080/sync \
+  -H 'Content-Type: application/json' \
+  -d '{"sync_source":"pps"}'
+```
+
+Synchronisation via localhost time:
+```bash
+curl -X POST http://192.168.1.3:8080/sync \
+  -H 'Content-Type: application/json' \
+  -d '{"sync_source":"local"}'
+```

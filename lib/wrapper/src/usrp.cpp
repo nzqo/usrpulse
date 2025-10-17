@@ -99,6 +99,13 @@ void set_time_pps(UsrpHandle* usrp, int64_t seconds) {
     usrp->usrp->set_time_next_pps(timespec);
 }
 
+void set_time_now(UsrpHandle* usrp, int64_t seconds, double frac_seconds) {
+    CHECK_MOCK_MODE();
+    check_null(usrp);
+    uhd::time_spec_t const timespec(static_cast<double>(seconds) + frac_seconds);
+    usrp->usrp->set_time_now(timespec);
+}
+
 auto get_time_now(UsrpHandle const* usrp) -> TimeSpec {
     if (mock_mode) { return get_current_local_time(); }
     check_null(usrp);

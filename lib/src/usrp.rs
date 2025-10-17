@@ -4,14 +4,17 @@ use std::fs::File;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::binding::ffi::{
-    self, get_time_now, set_sync_external, set_time_pps, uhd_select_subdevice,
-    uhd_set_analog_tx_bandwidth, uhd_tx_prepare, uhd_usrp_create, uhd_usrp_destroy,
+    self, get_time_now, set_sync_external, set_time_now as ffi_set_time_now, set_time_pps,
+    uhd_select_subdevice, uhd_set_analog_tx_bandwidth, uhd_tx_prepare, uhd_usrp_create,
+    uhd_usrp_destroy,
 };
 use crate::errors::UsrpError;
 use crate::types::{MultiSubdeviceSpec, TxMetadata, UsrpAddress};
 
 pub use crate::types::TxTuningParameters;
 use crate::util::{system_time_to_human_readable, wait_until_next_second};
+
+use std::hint::black_box;
 
 /// USRP struct to hold all state of the device
 pub struct Usrp<S: SdrState = Uninitialized> {
@@ -81,8 +84,10 @@ impl Usrp {
  */
 pub trait AnyUsrp {
     fn get_time_now(&self) -> Result<ffi::TimeSpec, UsrpError>;
-    fn synchronize(&mut self, ood_duration: Option<Duration>) -> Result<(), UsrpError>;
+    fn synchronize_pps(&mut self, ood_duration: Option<Duration>) -> Result<(), UsrpError>;
+    fn synchronize_localhost(&mut self, ood_duration: Option<Duration>) -> Result<(), UsrpError>;
     fn get_addr(&self) -> UsrpAddress;
+    fn get_usrp_rtt_stats(&self) -> Result<(SystemTime, Duration, SystemTime), UsrpError>;
 }
 
 impl<S: SdrState> AnyUsrp for Usrp<S> {
@@ -104,6 +109,25 @@ impl<S: SdrState> AnyUsrp for Usrp<S> {
     }
 
     /**
+     * Get Round-Trip Time Statistics. Specifically:
+     *  - [USRP local time, Round Trip Time, Midpoint (local time + RTT / 2) ]
+     */
+    fn get_usrp_rtt_stats(&self) -> Result<(SystemTime, Duration, SystemTime), UsrpError> {
+        let t0 = SystemTime::now();
+
+        // Prevent compiler from optimizing this call away.
+        let usrp_time = black_box(self.get_time_now()?);
+
+        let t1 = SystemTime::now();
+
+        // Calculate RTT and midpoint
+        let rtt = t1.duration_since(t0).unwrap_or(Duration::from_nanos(0));
+        let mid = t0 + (rtt / 2);
+
+        Ok((usrp_time.to_system_time(), rtt, mid))
+    }
+
+    /**
      * Set the internal USRP time with the current system time.
      * NOTE: This only makes sense when an external PPS/Clock are applied, and when
      * the local time is precisely synchronized to the same time source.
@@ -120,7 +144,7 @@ impl<S: SdrState> AnyUsrp for Usrp<S> {
      *
      * Afterwards, local time and USRP internal time should be synchronized.
      */
-    fn synchronize(&mut self, ood_duration: Option<Duration>) -> Result<(), UsrpError> {
+    fn synchronize_pps(&mut self, ood_duration: Option<Duration>) -> Result<(), UsrpError> {
         if !has_duration_passed(self.last_synced, ood_duration) {
             return Ok(());
         }
@@ -162,6 +186,108 @@ impl<S: SdrState> AnyUsrp for Usrp<S> {
             system_time_to_human_readable(time_local),
             system_time_to_human_readable(time_usrp)
         );
+        Ok(())
+    }
+
+    /**
+     * Set the USRP time to the localhost time.
+     *
+     * Timeline and logic:
+     *
+     * Local (your machine):        USRP (remote device):
+     *     t0
+     *     |  ----------- request (get_time_now) --------->
+     *     |                                                \
+     *    mid = t0 + RTT/2                         usrp_now = USRP's current time
+     *     |                                                 |
+     *     |  <---------- response (with usrp_now) ----------
+     *     t1
+     *
+     * We assume the network delay is symmetric, so:
+     *  - Total round-trip time (RTT) = t1 - t0
+     *  - The USRP sent its time at roughly halfway through RTT
+     *
+     * So we estimate the "midpoint" time on the local clock:
+     *     mid = t0 + RTT / 2
+     *
+     * Finally, a better estimate of the offset between USRP and local system is:
+     *     offset = usrp_now - mid
+     */
+    fn synchronize_localhost(&mut self, ood_duration: Option<Duration>) -> Result<(), UsrpError> {
+        if !has_duration_passed(self.last_synced, ood_duration) {
+            return Ok(());
+        }
+        tracing::info!("Synchronizing USRP time by setting to host time (RTT-compensated)");
+
+        // 1) Measure several RTT samples and use the minimum as best estimate
+        const N_SAMPLES: usize = 7;
+
+        let mut total = Duration::ZERO;
+        for _ in 0..N_SAMPLES {
+            let (_usrp_time, rtt, _mid) = self.get_usrp_rtt_stats()?;
+            total += rtt;
+        }
+        let mean_rtt = total / N_SAMPLES as u32;
+
+        // Get an initial estimate of the correction by using half RTT as one-way delay.
+        // We will look ahead, anticipating when the set_time command will be executed
+        // on the USRP, by anticipating the latency.
+        let mut one_way = mean_rtt / 2;
+        tracing::info!(
+            "Measured USRP RTT(mean): {:.3} ms (one-way ≈ {:.3} ms)",
+            mean_rtt.as_secs_f64() * 1e3,
+            one_way.as_secs_f64() * 1e3
+        );
+
+        // Start by declaring the residual difference between midpoint time and USRP time
+        // We repeatedly set and adjust until the measured residual is sufficiently small.
+        let mut residual_us: f64 = 1000.0;
+        let mut max_tries: usize = N_SAMPLES;
+        let mut rtt: Duration = Duration::ZERO;
+
+        while residual_us > 250.0 && max_tries > 0 {
+            // Set the mew time, adjusted by the half-way RTT
+            let set_now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap() + one_way;
+            let secs = set_now.as_secs() as i64;
+            let frac = set_now.subsec_nanos() as f64 / 1e9;
+            unsafe { ffi_set_time_now(self.usrp_resource.handle, secs, frac) };
+
+            // Next, we check for the remaining residual
+            let (usrp_now, curr_rtt, mid) = self.get_usrp_rtt_stats()?;
+            let residual_s = match usrp_now.duration_since(mid) {
+                Ok(d) => d.as_secs_f64(),
+                Err(e) => -(e.duration().as_secs_f64()),
+            };
+
+            // Overwrite the residual in microseconds.. to check.
+            residual_us = (residual_s * 1e6).abs();
+            rtt = curr_rtt;
+
+            // Adjust the one_way difference and move on
+            let corr = Duration::from_secs_f64(residual_s.abs());
+            one_way = if residual_s >= 0.0 {
+                one_way - corr
+            } else {
+                one_way + corr
+            };
+            one_way = one_way.max(Duration::ZERO);
+
+            max_tries -= 1;
+        }
+
+        // And log that stuff
+        let num_tries = N_SAMPLES - max_tries;
+        tracing::info!(
+            "Set local time in USRP by synchronizing with host-time.
+            - num tries.....: {}
+            - Post-set RTT..: {:.3} ms
+            - Residual......: {:+.3} us",
+            num_tries,
+            rtt.as_millis(),
+            residual_us
+        );
+
+        self.last_synced = SystemTime::now();
         Ok(())
     }
 }
@@ -279,10 +405,10 @@ impl Usrp<Transmitter> {
         unsafe { uhd_tx_prepare(self.usrp_resource.handle, ffi_tuning_params) }
             .map_err(UsrpError::ForeignFunction)?;
 
-        tracing::trace!("Tuning completed.");
         self.state.tuning_params = tuning_params;
         self.state.last_tuned = SystemTime::now();
 
+        tracing::trace!("Tuning completed.");
         Ok(())
     }
 
